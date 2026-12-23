@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -11,8 +12,6 @@ from threading import Thread
 from unittest.mock import Mock, patch
 
 from openpyxl import load_workbook
-
-from fosslight_source import _scan_item, cli
 
 
 INPUTS = Path(__file__).resolve().parent / "inputs"
@@ -64,7 +63,29 @@ def kb_handler(matches, jobs):
     return Handler
 
 
-def verify(platform):
+def run_scan(platform, report, kb_url):
+    args = [
+        "-p", str(INPUTS), "-o", str(report), "-s", "kb", "-m",
+        "--no_merge", "--hide_progress", "--no_correction",
+        "--kb_url", kb_url, "--kb_token", "fixture",
+    ]
+    if platform == sys.platform:
+        subprocess.run([sys.executable, "-m", "fosslight_source.cli", *args], check=True)
+        return
+
+    from fosslight_source import _scan_item, cli
+
+    # Override only the scanner modules that select the line-ending behavior.
+    platform_sys = Mock(wraps=sys, platform=platform)
+    with (
+        patch.object(cli, "sys", platform_sys),
+        patch.object(_scan_item, "sys", platform_sys, create=True),
+        patch.object(sys, "argv", ["fosslight_source", *args]),
+    ):
+        cli.main()
+
+
+def verify(platform, output_path=None):
     data = {path.name: path.read_bytes() for path in INPUTS.glob("*.c")}
     assert data["shared-lf.c"] == normalize(data["shared-crlf.c"])
     assert all(len(content) > 150 for content in data.values())
@@ -105,17 +126,9 @@ def verify(platform):
     with TemporaryDirectory() as output, HTTPServer(("127.0.0.1", 0), kb_handler(matches, jobs)) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        report = Path(output) / "kb-fixture.xlsx"
+        report = output_path.resolve() if output_path else Path(output) / "kb-fixture.xlsx"
         try:
-            # Override only the scanner modules that select the line-ending behavior.
-            platform_sys = Mock(wraps=sys, platform=platform)
-            with patch.object(cli, "sys", platform_sys), patch.object(_scan_item, "sys", platform_sys):
-                success, message, *_ = cli.run_scanners(
-                    str(INPUTS), str(report), selected_scanner="kb", print_matched_text=True,
-                    merge_by_folder=False, hide_progress=True, correct_mode=False,
-                    kb_url=f"http://127.0.0.1:{server.server_port}", kb_token="fixture",
-                )
-            assert success, message
+            run_scan(platform, report, f"http://127.0.0.1:{server.server_port}")
             workbook = load_workbook(report, read_only=True)
             try:
                 rows = workbook["kb_reference"].values
@@ -131,9 +144,15 @@ def verify(platform):
     assert [set(job) for job in jobs] == expected_jobs, jobs
     assert all(len(job) == len(set(job)) for job in jobs), jobs
     print(f"Verified {platform}: {len(actual_rows)} matches in {len(jobs)} KB jobs")
+    if output_path:
+        print(f"Report: {report}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify the scanner with a local KB fixture.")
     parser.add_argument("--platform", choices=("win32", "linux"), default=sys.platform)
-    verify(parser.parse_args().platform)
+    parser.add_argument("--output", type=Path, help="Keep the Excel report at this .xlsx path.")
+    options = parser.parse_args()
+    if options.output and options.output.suffix.lower() != ".xlsx":
+        parser.error("--output must be an .xlsx path")
+    verify(options.platform, options.output)

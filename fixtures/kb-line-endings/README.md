@@ -8,6 +8,8 @@ Install the scanner from a `fix/difference` checkout that includes the `line_end
 python fixtures/kb-line-endings/verify.py
 ```
 
+Pass `--output ../kb-fixture.xlsx` to keep a copy of the report.
+
 The default uses the host platform. These commands exercise both code paths on the same machine.
 
 ```sh
