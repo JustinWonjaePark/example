@@ -1,0 +1,3 @@
+# Keep fixture bytes unchanged with any core.autocrlf setting.
+# The lone carriage return also needs to remain byte-for-byte.
+inputs/*.c -text whitespace=cr-at-eol
